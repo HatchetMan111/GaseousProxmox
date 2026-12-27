@@ -1,5 +1,7 @@
 # Gaseous – Proxmox LXC Installer
 
+![Gaseous Web-UI – Bibliotheks-Ansicht nach dem First-Run-Wizard](docs/preview.png)
+
 Ein-Klick-Installer für **[Gaseous](https://github.com/gaseous-project/gaseous-server)** (AGPL-3.0)
 auf Proxmox VE – im Stil der Proxmox-VE-Community-Scripts. Gaseous ist ein
 **ROM-Manager mit eingebautem Browser-Emulator** (EmulatorJS): Bibliothek
@@ -133,7 +135,22 @@ Hinweis: `IGDB_CLIENT_SECRET` und `CT_PASSWORD` nur per Umgebungsvariable setzen
 
 ## PWA / Offline / Mobile
 
-_UI-Check mit Playwright gegen die Live-Instanz; Ergebnisse werden nach dem Live-Test ergänzt._
+Upstream liefert eine vollständige PWA mit Service Worker (`/service-worker.js`), Manifest (`/site.webmanifest`), 192/512-Maskable-Icons und `apple-touch-icon` (180×180). Geprüft mit `harness/ui_check.py` (Playwright/Chromium) gegen die Live-Instanz:
+
+- **Desktop + Tablet:** 768 / 1024 / 1280 / 1440 / 1920 px ohne horizontales Scrollen, Banner-Navigation + Bibliotheks-Filter intakt.
+- **Mobile:** 320 / 360 / 375 / 390 / 414 / 430 px ohne horizontales Scrollen. **Upstream-Hinweise** (nicht vom Installer beeinflussbar): das Suchfeld `#search` hat 13 px Schriftgröße (iOS Safari zoomt beim Fokussieren hinein), das Viewport-Meta hat kein `viewport-fit=cover`.
+- **Manifest/Icons:** `name`, `short_name`, `start_url`, `display: standalone`, `theme_color`, `background_color` gesetzt; Icons 192×192 + 512×512 (`any maskable`) und `apple-touch-icon` 180×180 liefern HTTP 200 mit korrekten Maßen.
+- **Service Worker:** registriert und aktiv über Secure Context (localhost-Tunnel/HTTPS); Cache enthält die App-Assets (`/pwa-file-list.json`), **API-Antworten werden nicht gecacht**.
+- **Offline (teilweise offline):** Im HTTPS-/localhost-Modus lädt die **App-Shell aus dem SW-Cache** ohne Server (kein Fake-Inhalt); Bibliothek, Metadaten, Bilder und Emulator-ROMs sind **online-only** (API wird bewusst nicht gecacht). Über `http://<CT-IP>:5198` (kein Secure Context) registriert kein Browser den Service Worker → ohne Netz zeigt der Browser eine Fehlerseite.
+- **PWA-Installierbarkeit im LAN:** „Zum Home-Bildschirm hinzufügen“/Install-Prompt und Offline-Shell brauchen **HTTPS** (Reverse Proxy/Caddy) oder einen `localhost`-Tunnel; im LAN-HTTP funktionieren Manifest/Icons/iOS-Web-Clip, aber kein Service Worker.
+- **Konsole:** 2× HTTP 401 vor dem Login (Upstream ruft vor der Anmeldung geschützte Endpunkte ab) – erwartetes Upstream-Verhalten, keine Fehlfunktion; nach dem Login keine JS-Fehler.
+
+<details>
+<summary>Mobile Vorschau (390×844)</summary>
+
+![Mobile Ansicht der Gaseous-Bibliothek](docs/preview-mobile.png)
+
+</details>
 
 ## Sicherheit & Betrieb
 
@@ -150,7 +167,9 @@ _UI-Check mit Playwright gegen die Live-Instanz; Ergebnisse werden nach dem Live
 | Thema | Hinweis |
 |---|---|
 | Erster Zugriff | Der erste abgeschlossene Wizard wird Admin – Container bis dahin nicht öffentlich erreichbar machen. |
-| Healthcheck | Gaseous braucht beim ersten Start inkl. DB-Migration etwas Zeit; der Installer wartet bis zu 10 Minuten auf `/api/v1.1/HealthCheck` (erster Start im LXC: Container-Entrypoint + DB-Migrationen). |
+| Healthcheck / erster Start | Der erste Start dauert im LXC einige Minuten (Container-Entrypoint `chown` von `/App` + DB-Migrationen bis Schema 1035+); der Installer wartet bis zu 10 Minuten auf `/api/v1.1/HealthCheck` und meldet den Fortschritt. |
+| Voller Thin-Pool | Reicht der freie Platz nicht für Disk + 25 % Reserve, bricht die automatische Storage-Wahl ab. Auf knappen Hosts `--storage <pool>` (z. B. `local-lvm`) explizit setzen und die Reserve selbst prüfen; `--rootfs 12` reicht für den Start (Bibliothek ggf. später per `pct resize` vergrößern). |
+| Update | `--update` zieht die offiziellen Images neu; Container werden per systemd-Unit neu gestartet. Port, `.env`-Secrets, `config.json`, Bibliothek und DB bleiben erhalten (Bind-Mounts). |
 | Disk | ROM-Bibliothek + Save-States + DB wachsen; Default 20 GB reicht für den Start, nicht für große Sammlungen. |
 | Port ändern | `--port` gilt nur bei der Installation; bei `--update` bleibt der bestehende Port erhalten (`.env`). |
 | Metadaten | Ohne IGDB-Key/Hasheous-Proxy werden ROMs nur per Dateiname zugeordnet; Cover/Infos fehlen. |
@@ -159,10 +178,22 @@ _UI-Check mit Playwright gegen die Live-Instanz; Ergebnisse werden nach dem Live
 
 ## Tests / Verifikation
 
-- **Mock-Harness:** `bash harness/run.sh` – testet Host-Installer und In-Container-Setup ohne Proxmox (gemockte `pct`/`pvesm`/`pveam`/`qm`/`docker`/`apt-get`/`curl`): 133 Checks grün (In-Container-Suite: 115 Checks).
-  - Host: One-Liner-Formen (mit/ohne `--`, `$0`-Fallback, überzähliges Anführungszeichen), Storage-Wahl mit Thin-Reserve/Fallback, Template-Arch-Filter + Debian-12-Fallback, VM-ID-Kollision, `onboot`, Idempotenz/Update-Modus, `--force`, Download-Fallback (wget → curl → Abbruch), Update-Port-Erhalt, Status, Uninstall, Fehlerkette.
-  - Inner: `.env`/Secrets (48-Hex, 600), Compose-Datei (Images, Ports, Volumes, Healthcheck), systemd-Unit, Pull/Up, Healthcheck-/Startseiten-Fehler, Update-Erhalt (Secrets, Config, Port), Versions-Pinning, API-Fallback, IGDB-Erhalt, Validierung.
-- **Live-Test auf Proxmox VE 9.1.1 (ProxSmartHome):** _wird nach dem Live-Test ergänzt._
+**Mock-Harness:** `bash harness/run.sh` – testet Host-Installer und In-Container-Setup ohne Proxmox (gemockte `pct`/`pvesm`/`pveam`/`qm`/`docker`/`apt-get`/`curl`): **133 Checks grün** (In-Container-Suite: **115 Checks**, `harness/inner_test.sh`).
+
+- Host: One-Liner-Formen (mit/ohne `--`, `$0`-Fallback, überzähliges Anführungszeichen), Storage-Wahl mit Thin-Reserve/Fallback, Template-Arch-Filter + Debian-12-Fallback, VM-ID-Kollision, `onboot`, Idempotenz/Update-Modus, `--force`, Download-Fallback (wget → curl → Abbruch), Update-Port-Erhalt, Status, Uninstall, Fehlerkette.
+- Inner: `.env`/Secrets (48-Hex, 600), Compose-Datei (Images, Ports, Volumes, Healthcheck), systemd-Unit, Pull/Up, Healthcheck-/Startseiten-Fehler, Update-Erhalt (Secrets, Config, Port), Versions-Pinning, API-Fallback, IGDB-Erhalt, Validierung.
+
+**Real auf Proxmox VE 9.1.1 getestet (2026-12-27, ProxSmartHome 10.120.1.11):**
+
+- **Frischer Install über den veröffentlichten One-Liner** (`raw.githubusercontent.com/HatchetMan111/GaseousProxmox/main/install/gaseous.sh`, Commit `569375d`) mit `--non-interactive --id 130 --storage local-lvm --rootfs 12` → **Exit 0**. (Danach nur noch eine kosmetische Änderung der `pct resize`-Warnung in der Zusammenfassung; Status-/Update-Läufe siehe unten mit Final-Commit `ee2f9b8`.) Expliziter Storage nötig, weil `local-lvm` auf dem Host zu ~88 % belegt ist und die automatische 20-GB-Wahl die Reserve-Regel korrekt abbricht; `local` hatte nur ~3,6 GB frei.
+- **Laufzeit:** kompletter Erstinstall inkl. ~700-MB-Image-Pull ca. 13 Minuten; der erste App-Start nach dem Pull dauerte ~2 Minuten (`chown` im Container-Entrypoint + DB-Migrationen bis Schema 1035). Die Healthcheck-Wartezeit wurde nach dem ersten Testlauf von 4 auf 10 Minuten erhöht.
+- **CT 130 `gaseous` @ `10.120.1.94:5198`** (DHCP): `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, `rootfs: local-lvm:vm-130-disk-0,size=12G`, 2 vCPU, 4096 MB RAM, 2048 MB Swap, Debian 13.
+- **Stack:** `gaseousgames/gaseousserver:v2.0.1` + `mariadb:11.4`, `systemctl is-active gaseous` = `active`, `GET /api/v1.1/HealthCheck` = **200**, `GET /` = **200**; `--status` (Commit `ee2f9b8`) → Exit 0, beide Compose-Dienste `running`.
+- **Reboot-Test** (`pct reboot 130`): nach **20 s** war `gaseous` wieder `active`, Healthcheck **200**, IP unverändert `10.120.1.94`, `onboot: 1`.
+- **Update-Test** (`--update` über denselben veröffentlichten One-Liner, Commit `ee2f9b8`) → **Exit 0**; Bestehende Konfiguration/Daten erhalten: `.env` (`chmod 600`, 221 Bytes, Port/Konfiguration unverändert), `config.json` erhalten, DB-Benutzer `admin@gaseous.local` mit 3 Rollen (Player/Gamer/Admin) erhalten, Admin-Login danach erfolgreich, Healthcheck 200. (Version v2.0.1 war am Testtag bereits die neueste; der Versionssprung selbst ist in der Mock-Harness abgedeckt.)
+- **UI-Check** (`harness/ui_check.py`, Playwright/Chromium): **34 PASS, 0 FAIL, 8 WARN** – First-Run-Wizard über die UI abgeschlossen (Admin angelegt, Hasheous + IGDB-Proxy gewählt), Login als Admin, Bibliotheks-Ansicht geladen, Mobile 320–430 px + Desktop/Tablet 768–1920 px ohne horizontales Scrollen; alle 8 Warnungen sind Upstream-Eigenheiten (Suchfeld 13 px auf Mobile, Viewport ohne `viewport-fit=cover`, 2× 401 vor Login).
+- **PWA/Offline:** Manifest/Icons 192+512+maskable, `apple-touch-icon` 180×180, `/service-worker.js` + `/pwa-file-list.json` = 200; SW über SSH-Tunnel auf `localhost` registriert und aktiv, Cache mit App-Assets, keine API-Antworten im Cache; offline (localhost/HTTPS) lädt die **App-Shell aus dem SW-Cache**, Bibliothek/API ist online-only; per LAN-HTTP (kein Secure Context) kein SW → Browser-Fehlerseite ohne Netz. Details im Abschnitt „PWA / Offline / Mobile“.
+- **Vorschaubilder:** [`docs/preview.png`](docs/preview.png) (1440×900, echte Bibliotheks-Ansicht) und [`docs/preview-mobile.png`](docs/preview-mobile.png) (390×844 @ 2× DPR). Live-Instanz: CT 130 läuft weiter (Test-Admin `admin@gaseous.local`; Passwort nicht im Repo); entfernen mit dem Uninstall-One-Liner und `--id 130 --yes`.
 
 ## Lizenz
 

@@ -97,14 +97,14 @@ def complete_wizard_or_login(page, base: str, email: str, password: str) -> str:
         page.wait_for_timeout(3000)
         return "wizard"
 
-    # Bereits eingerichtet: Loginmaske
-    page.goto(base + "/login.html", wait_until="domcontentloaded", timeout=30000)
-    page.wait_for_timeout(1200)
+    # Bereits eingerichtet: Loginmaske (liegt auf / bzw. /index.html)
+    page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(1800)
     if page.locator("#login_email").count() > 0 and page.locator("#login_email").first.is_visible():
         page.fill("#login_email", email)
         page.fill("#login_password", password)
         page.locator("#loginform button[type=submit]").first.click()
-        page.wait_for_timeout(3000)
+        page.wait_for_timeout(3500)
         return "login"
     return "already"
 
@@ -176,18 +176,23 @@ def main() -> int:
         mode = complete_wizard_or_login(page, base, args.email, args.password)
         print(f"INFO: Auth-Modus: {mode}")
 
-        # 2) Haupt-UI nach Wizard/Login
-        page.goto(base + "/index.html", wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(3000)
+        # 2) Haupt-UI nach Wizard/Login: Bibliotheksseite
+        page.goto(base + "/index.html?page=library", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(3500)
         body_text = page.locator("body").inner_text()
         check("Hauptansicht lädt Inhalt", len(body_text.strip()) > 40, f"Textlänge {len(body_text)}")
         check("Wizard/Login abgeschlossen (kein Loginformular sichtbar)",
               not (page.locator("#login_email").count() > 0 and page.locator("#login_email").first.is_visible()),
               f"URL: {page.url}")
-        check("Bibliotheks-UI sichtbar (Navigation/Settings)", len(page.locator("nav, .banner, #banner, .sidenav, #sidenav").all()) > 0,
-              "keine Navigationselemente gefunden")
+        check("Banner-Navigation sichtbar (#banner_target/#banner_cog)",
+              page.locator("#banner_target").count() > 0 and page.locator("#banner_cog").count() > 0,
+              "Banner fehlt")
+        content_text = page.evaluate("document.getElementById('content')?.innerText || ''")
+        check("Bibliotheks-Ansicht geladen (#games_library + Filter)",
+              page.locator("#games_library").count() > 0 and page.locator("#games_filter").count() > 0,
+              f"content={len(content_text.strip())} Zeichen")
 
-        # Screenshot Desktop (Hauptansicht)
+        # Screenshot Desktop (Bibliotheks-Ansicht)
         if args.save_previews:
             page.screenshot(path=str(out_dir / "preview.png"), full_page=False)
             print(f"INFO: docs/preview.png gespeichert ({page.url})")
@@ -200,8 +205,8 @@ def main() -> int:
                                        has_touch=True, device_scale_factor=2)
             mctx.add_cookies(cookies)
             mpage = mctx.new_page()
-            mpage.goto(base + "/index.html", wait_until="domcontentloaded", timeout=30000)
-            mpage.wait_for_timeout(1800)
+            mpage.goto(base + "/index.html?page=library", wait_until="domcontentloaded", timeout=30000)
+            mpage.wait_for_timeout(2500)
             m = measure_layout(mpage, width)
             problems = []
             if m["scrollWidth"] > m["innerWidth"] + 1:
@@ -230,8 +235,8 @@ def main() -> int:
             dctx = browser.new_context(viewport={"width": width, "height": 900})
             dctx.add_cookies(cookies)
             dpage = dctx.new_page()
-            dpage.goto(base + "/index.html", wait_until="domcontentloaded", timeout=30000)
-            dpage.wait_for_timeout(1500)
+            dpage.goto(base + "/index.html?page=library", wait_until="domcontentloaded", timeout=30000)
+            dpage.wait_for_timeout(2000)
             m = measure_layout(dpage, width)
             if m["scrollWidth"] > m["innerWidth"] + 1:
                 msg = f"{width}px: scrollWidth {m['scrollWidth']} > {m['innerWidth']}"
