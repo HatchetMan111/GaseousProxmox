@@ -724,7 +724,7 @@ print_summary() { # CTID IP [PORT]
   printf '    3) ROMs hochladen oder Custom Library auf ein Verzeichnis im Container zeigen lassen.\n'
   printf '\n'
   msg_warn "Nicht vor Abschluss des Wizards und ohne HTTPS/Reverse-Proxy ins Internet stellen."
-  msg_warn "ROM-Bibliothek wächst mit der Bibliothek – ggf. Disk vergrößern (pct resize %s rootfs +10G)." "$ctid"
+  msg_warn "ROM-Bibliothek wächst mit der Bibliothek – ggf. Disk vergrößern (pct resize ${ctid} rootfs +10G)."
 }
 
 # ── Update ──────────────────────────────────────────────────────────────────

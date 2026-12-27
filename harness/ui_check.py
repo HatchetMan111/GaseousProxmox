@@ -90,8 +90,11 @@ def complete_wizard_or_login(page, base: str, email: str, password: str) -> str:
         page.locator("#login_metadata_igdb").check()
         page.wait_for_timeout(300)
         page.locator("#wizard-next").click()
-        page.wait_for_url("**/index.html*", timeout=30000)
-        page.wait_for_timeout(2500)
+        try:
+            page.wait_for_selector("#first_configuration", state="hidden", timeout=30000)
+        except Exception:
+            page.wait_for_timeout(2000)
+        page.wait_for_timeout(3000)
         return "wizard"
 
     # Bereits eingerichtet: Loginmaske
@@ -151,6 +154,7 @@ def main() -> int:
     ap.add_argument("--password", default="")
     ap.add_argument("--save-previews", action="store_true")
     ap.add_argument("--strict", action="store_true", help="Layout-Abweichungen als FAIL werten")
+    ap.add_argument("--sw-base", default="", help="URL mit Secure Context (z. B. http://localhost:15198 per SSH-Tunnel) für SW-/Offline-Test")
     args = ap.parse_args()
     base = args.base.rstrip("/")
     out_dir = ROOT / "docs"
@@ -241,45 +245,146 @@ def main() -> int:
         check("Desktop/Tablet 768–1920 px gemessen", desk_ok == len(DESKTOP_WIDTHS) or not args.strict,
               f"{desk_ok}/{len(DESKTOP_WIDTHS)} sauber")
 
-        # 4) PWA-Bausteine (Upstream-Stand)
+        # 4) PWA-Bausteine (Upstream: site.webmanifest, Icons, Service Worker)
         vctx = browser.new_context(viewport={"width": 390, "height": 844})
         vctx.add_cookies(cookies)
         vpage = vctx.new_page()
         vpage.goto(base + "/index.html", wait_until="domcontentloaded", timeout=30000)
         vpage.wait_for_timeout(1200)
-        viewport_meta = vpage.locator('meta[name="viewport"]').count()
-        check("Meta-Viewport vorhanden", viewport_meta >= 1)
+        check("Meta-Viewport vorhanden", vpage.locator('meta[name="viewport"]').count() >= 1)
+        vp_content = vpage.locator('meta[name="viewport"]').first.get_attribute("content") or ""
+        if "viewport-fit=cover" not in vp_content:
+            warn("Viewport ohne viewport-fit=cover (Upstream)", vp_content)
+        check("Apple-Meta-Tags vorhanden", vpage.locator('meta[name="apple-mobile-web-app-capable"]').count() >= 1)
+        check("apple-touch-icon verlinkt", vpage.locator('link[rel="apple-touch-icon"]').count() >= 1)
         manifest_links = vpage.locator('link[rel="manifest"]').count()
+        manifest = {}
         if manifest_links == 0:
-            warn("Kein Manifest-Link (Upstream)", f"/manifest.webmanifest HTTP {http_status(base + '/manifest.webmanifest')}")
+            warn("Kein Manifest-Link (Upstream)", "PWA-Install-Prompt eingeschränkt")
         else:
-            manifest_href = vpage.locator('link[rel="manifest"]').first.get_attribute("href") or "/manifest.webmanifest"
+            manifest_href = vpage.locator('link[rel="manifest"]').first.get_attribute("href") or "/site.webmanifest"
             manifest_url = base + manifest_href if manifest_href.startswith("/") else manifest_href
             mcode = http_status(manifest_url)
-            check("Manifest erreichbar (HTTP 200)", mcode == 200, f"HTTP {mcode}")
+            check("Manifest erreichbar (HTTP 200)", mcode == 200, f"HTTP {mcode} ({manifest_url})")
             if mcode == 200:
                 try:
                     manifest = json.loads(urllib.request.urlopen(manifest_url, timeout=15).read().decode("utf-8"))
                     check("Manifest ist gültiges JSON", isinstance(manifest, dict))
                     for key in ("name", "short_name", "start_url", "display", "theme_color", "background_color"):
-                        if not manifest.get(key):
-                            warn(f"Manifest-Feld leer (Upstream): {key}")
+                        check(f"Manifest enthält {key}", bool(manifest.get(key)), f"Wert: {manifest.get(key)!r}")
+                    icons = manifest.get("icons") or []
+                    sizes = {ic.get("sizes"): ic for ic in icons}
+                    has_192 = any(ic.get("sizes") == "192x192" for ic in icons)
+                    has_512 = any(ic.get("sizes") == "512x512" for ic in icons)
+                    has_maskable = any("maskable" in (ic.get("purpose") or "") for ic in icons)
+                    check("Manifest-Icons 192x192 + 512x512 + maskable", has_192 and has_512 and has_maskable,
+                          f"sizes={[ic.get('sizes') for ic in icons]}, purposes={[ic.get('purpose') for ic in icons]}")
+                    for ic in icons:
+                        src = ic.get("src") or ""
+                        icon_url = base + src if src.startswith("/") else src
+                        code = http_status(icon_url)
+                        check(f"Manifest-Icon {src} erreichbar", code == 200, f"HTTP {code}")
+                        if code == 200 and ic.get("sizes") in ("192x192", "512x512"):
+                            want = ic["sizes"].split("x")
+                            dims = vpage.evaluate(
+                                """async (u) => new Promise(res => { const i = new Image(); i.onload = () => res([i.naturalWidth, i.naturalHeight]); i.onerror = () => res([0, 0]); i.src = u; })""",
+                                icon_url,
+                            )
+                            check(f"Icon {src} hat Maße {ic['sizes']}", dims == [int(want[0]), int(want[1])], str(dims))
                 except Exception as e:
                     check("Manifest ist gültiges JSON", False, str(e))
-        sw_code = http_status(base + "/sw.js")
-        try:
-            sw_count = vpage.evaluate(
-                "async () => { try { if (!('serviceWorker' in navigator)) return 0; const r = await navigator.serviceWorker.getRegistrations(); return r.length; } catch (e) { return -1; } }"
+        ati_code = http_status(base + "/apple-touch-icon.png")
+        check("apple-touch-icon.png erreichbar (HTTP 200)", ati_code == 200, f"HTTP {ati_code}")
+        if ati_code == 200:
+            adims = vpage.evaluate(
+                """async (u) => new Promise(res => { const i = new Image(); i.onload = () => res([i.naturalWidth, i.naturalHeight]); i.onerror = () => res([0, 0]); i.src = u; })""",
+                base + "/apple-touch-icon.png",
             )
-        except Exception:
-            sw_count = -1
-        if sw_code == 404 and sw_count == 0:
-            warn("Offline: kein Service Worker (Upstream) – App ist online-only", f"/sw.js={sw_code}, registrations={sw_count}")
-        else:
-            check("Service-Worker-Status konsistent", True, f"/sw.js={sw_code}, registrations={sw_count}")
+            check("apple-touch-icon ist 180x180", adims == [180, 180], str(adims))
+        sw_code = http_status(base + "/service-worker.js")
+        check("Service Worker /service-worker.js erreichbar (HTTP 200)", sw_code == 200, f"HTTP {sw_code}")
+        plist_code = http_status(base + "/pwa-file-list.json")
+        check("Precache-Liste /pwa-file-list.json erreichbar (HTTP 200)", plist_code == 200, f"HTTP {plist_code}")
         vctx.close()
 
-        # 5) Offline-Verhalten (online-only ohne SW → Browser-Fehlerseite, kein Fake)
+        # 5) Service Worker + Offline: im LAN (http://IP) kein Secure Context → SW nur über
+        #    localhost-Tunnel (oder HTTPS). sw_base ist z. B. http://localhost:15198.
+        sw_base = args.sw_base.rstrip("/") if args.sw_base else ""
+        if sw_base:
+            swctx = browser.new_context(viewport={"width": 390, "height": 844})
+            swpage = swctx.new_page()
+            sw_errors: list[str] = []
+            swpage.on("console", lambda m: sw_errors.append(m.text) if m.type == "error" else None)
+            swpage.goto(sw_base + "/index.html", wait_until="domcontentloaded", timeout=30000)
+            sw_ready = False
+            try:
+                swpage.wait_for_function(
+                    "async () => { if (!('serviceWorker' in navigator)) return false; const r = await navigator.serviceWorker.ready; return !!(r && r.active); }",
+                    timeout=25000,
+                )
+                sw_ready = True
+            except Exception:
+                sw_ready = False
+            check("Service Worker registriert und aktiv (localhost-Tunnel/HTTPS)", sw_ready)
+            if sw_ready:
+                # Auf Precache warten (Core-Assets + Dateiliste)
+                cached_ok = False
+                for _ in range(30):
+                    try:
+                        cached_ok = swpage.evaluate(
+                            """async () => {
+                              const names = await caches.keys();
+                              for (const n of names) {
+                                const c = await caches.open(n);
+                                const keys = await c.keys();
+                                if (keys.length >= 5) return true;
+                              }
+                              return false;
+                            }"""
+                        )
+                    except Exception:
+                        cached_ok = False
+                    if cached_ok:
+                        break
+                    swpage.wait_for_timeout(1000)
+                check("Service-Worker-Cache enthält App-Assets (>= 5 Einträge)", cached_ok)
+                api_cached = swpage.evaluate(
+                    """async () => {
+                      for (const n of await caches.keys()) {
+                        const c = await caches.open(n);
+                        if (await c.match('/api/v1.1/HealthCheck')) return true;
+                      }
+                      return false;
+                    }"""
+                )
+                check("API-Antworten werden nicht im SW-Cache gehalten", api_cached is False)
+
+                # Offline: Shell muss aus dem Cache laden, API ist online-only
+                swctx.set_offline(True)
+                offline_reload_failed = False
+                try:
+                    swpage.reload(wait_until="domcontentloaded", timeout=15000)
+                except Exception:
+                    offline_reload_failed = True
+                swpage.wait_for_timeout(2000)
+                off_title = ""
+                off_text = ""
+                try:
+                    off_title = swpage.title()
+                    off_text = swpage.locator("body").inner_text()
+                except Exception:
+                    pass
+                check("Offline: App-Shell lädt aus dem Service-Worker-Cache (kein Browser-Fehler)",
+                      not offline_reload_failed and len(off_title.strip()) > 0,
+                      f"Reload-Fehler={offline_reload_failed}, title={off_title!r}")
+                check("Offline: App-Shell ohne Server-Inhalte (keine Fake-Daten; Bibliothek/API online-only)",
+                      len(off_text.strip()) < 2000, f"Offline-Body {len(off_text)} Zeichen")
+                swctx.set_offline(False)
+            swctx.close()
+        else:
+            warn("SSH-/localhost-Tunnel nicht angegeben (--sw-base): SW-/Offline-Test übersprungen")
+
+        # 5b) Offline im LAN-HTTP (kein Secure Context → kein SW): Browser-Fehlerseite, kein Fake
         offctx = browser.new_context(viewport={"width": 390, "height": 844})
         offctx.set_offline(True)
         offpage = offctx.new_page()
@@ -295,9 +400,9 @@ def main() -> int:
             pass
         offctx.close()
         if offline_navigation_failed:
-            check("Offline: Browser zeigt Fehlerseite (online-only, kein Fake-Inhalt)", True)
+            check("Offline ohne SW (LAN-HTTP): Browser zeigt Fehlerseite (kein Fake-Inhalt)", True)
         else:
-            check("Offline: keine echten App-Inhalte ohne Server", len(off_body.strip()) < 500,
+            check("Offline ohne SW (LAN-HTTP): keine echten App-Inhalte ohne Server", len(off_body.strip()) < 500,
                   f"Offline-Body {len(off_body)} Zeichen")
 
         # 6) Konsolenfehler (Hinweis; Upstream-JS kann Warnungen erzeugen)
