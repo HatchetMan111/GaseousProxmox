@@ -41,8 +41,8 @@ IGDB_CLIENT_ID="${IGDB_CLIENT_ID:-}"
 IGDB_CLIENT_SECRET="${IGDB_CLIENT_SECRET:-}"
 UPDATE="${UPDATE:-0}"
 INSTALLER_VERSION="${INSTALLER_VERSION:-1.0.0}"
-HEALTH_TRIES="${HEALTH_TRIES:-120}"
-HEALTH_SLEEP="${HEALTH_SLEEP:-2}"
+HEALTH_TRIES="${HEALTH_TRIES:-200}"   # 200 × 3 s = 10 min (erster Start: Image-Entrypoint + DB-Migrationen)
+HEALTH_SLEEP="${HEALTH_SLEEP:-3}"
 UPSTREAM_OWNER="gaseous-project"
 UPSTREAM_REPO="gaseous-server"
 UPSTREAM_RELEASE_API="https://api.github.com/repos/${UPSTREAM_OWNER}/${UPSTREAM_REPO}/releases/latest"
@@ -369,6 +369,9 @@ wait_http() { # PFAD REGEX
       echo "$code"
       return 0
     fi
+    if (( i % 20 == 0 )); then
+      warn "Warte auf http://127.0.0.1:${GASEOUS_PORT}${path} … (${i}/${HEALTH_TRIES}, HTTP ${code:-000})"
+    fi
     sleep "$HEALTH_SLEEP"
   done
   echo "${code:-000}"
@@ -423,6 +426,7 @@ main() {
   systemctl restart "$SERVICE_NAME" || die "systemd-Unit ${SERVICE_NAME} ließ sich nicht starten"
   compose up -d --remove-orphans >/dev/null 2>&1 || true
 
+  info "Warte auf Gaseous-Start (erster Start: Image-Entrypoint + DB-Migrationen, kann mehrere Minuten dauern)"
   code=$(wait_http "$HEALTH_PATH" '^200$') || {
     compose ps -a >&2 || true
     compose logs --tail 80 >&2 || true

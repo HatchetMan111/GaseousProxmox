@@ -652,7 +652,7 @@ verify_installation() { # CTID
   fi
 
   local health="000" root="000"
-  for ((i = 1; i <= 120; i++)); do
+  for ((i = 1; i <= 180; i++)); do
     health=$(http_code_from_host "http://${CT_IP}:${APP_PORT}${HEALTH_PATH}")
     [[ "$health" == "200" ]] && break
     sleep 2

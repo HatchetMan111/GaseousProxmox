@@ -150,7 +150,7 @@ _UI-Check mit Playwright gegen die Live-Instanz; Ergebnisse werden nach dem Live
 | Thema | Hinweis |
 |---|---|
 | Erster Zugriff | Der erste abgeschlossene Wizard wird Admin – Container bis dahin nicht öffentlich erreichbar machen. |
-| Healthcheck | Gaseous braucht beim ersten Start inkl. DB-Migration etwas Zeit; der Installer wartet bis zu 4 Minuten auf `/api/v1.1/HealthCheck`. |
+| Healthcheck | Gaseous braucht beim ersten Start inkl. DB-Migration etwas Zeit; der Installer wartet bis zu 10 Minuten auf `/api/v1.1/HealthCheck` (erster Start im LXC: Container-Entrypoint + DB-Migrationen). |
 | Disk | ROM-Bibliothek + Save-States + DB wachsen; Default 20 GB reicht für den Start, nicht für große Sammlungen. |
 | Port ändern | `--port` gilt nur bei der Installation; bei `--update` bleibt der bestehende Port erhalten (`.env`). |
 | Metadaten | Ohne IGDB-Key/Hasheous-Proxy werden ROMs nur per Dateiname zugeordnet; Cover/Infos fehlen. |
